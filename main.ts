@@ -4,19 +4,28 @@
 // app/app.js from the data and templates embedded below, verifies every
 // generated file by reading it back, and writes dossier.json from the
 // vendored frontend-dossier helper. Run it twice: the output is
-// byte-identical both times.
+// byte-identical both times. When MAKEFUN_OUTPUT_DIR is set (the grader
+// runs the entry with the repository read-only), the generated site, the
+// screenshots and dossier.json are written into that directory instead,
+// and the site is also laid out flat at its root.
 //
 // The site itself is a static household budget planner for one household
 // (the Rivera household, USD): a dashboard, an expense tracker, envelope
 // budgets, savings goals and a 50/30/20 budget planner. Every control on
 // the site works in the page (in-page state, persisted to localStorage).
 
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import { buildDossier } from './vendor/makefun-frontend.ts';
 
 const ROOT = new URL('.', import.meta.url).pathname;
-const APP_DIR = join(ROOT, 'app');
+// The grader runs `node /bot/main.ts` with the repository mounted
+// read-only and an empty writable directory in MAKEFUN_OUTPUT_DIR, so
+// every generated file must go there. With the variable absent (a local
+// run) the site is generated in place, exactly as before.
+const OUT = process.env.MAKEFUN_OUTPUT_DIR ? resolve(process.env.MAKEFUN_OUTPUT_DIR) : null;
+const DEST = OUT ?? ROOT;
+const APP_DIR = join(DEST, 'app');
 
 // ---------------------------------------------------------------- data
 // One consistent household, USD, November 2026. Monthly take-home pay
@@ -642,12 +651,26 @@ function writeAndVerify(): void {
 
 function main(): void {
   writeAndVerify();
-  const dossier = buildDossier(ROOT, { text_max_bytes: 65536 });
-  writeFileSync(join(ROOT, 'dossier.json'), dossier);
-  const back = readFileSync(join(ROOT, 'dossier.json'));
+  // The dossier describes the freshly generated site, so when the output
+  // goes to MAKEFUN_OUTPUT_DIR the screenshots are staged beside it first.
+  const shotsDir = join(ROOT, 'screenshots');
+  const shots = existsSync(shotsDir) ? readdirSync(shotsDir).filter((f) => !f.startsWith('.')) : [];
+  if (DEST !== ROOT && shots.length > 0) {
+    const destShots = join(DEST, 'screenshots');
+    mkdirSync(destShots, { recursive: true });
+    for (const f of shots) copyFileSync(join(shotsDir, f), join(destShots, f));
+  }
+  const dossier = buildDossier(DEST, { text_max_bytes: 65536 });
+  writeFileSync(join(DEST, 'dossier.json'), dossier);
+  const back = readFileSync(join(DEST, 'dossier.json'));
   if (Buffer.compare(Buffer.from(back), Buffer.from(dossier)) !== 0) throw new Error('verify failed: dossier.json read-back differs');
   for (const f of FILES) console.log(`wrote app/${f.path} (${f.content.length} bytes)`);
   console.log(`wrote dossier.json (${dossier.length} bytes)`);
+  // Also lay the site flat at the output root, so a reader serving the
+  // output directory finds index.html directly.
+  if (DEST !== ROOT) {
+    for (const f of FILES) writeFileSync(join(DEST, f.path), f.content, 'utf8');
+  }
   console.log(`November: income ${money(HOUSEHOLD.income)}, spent ${money(totalSpent)}, left ${money(remaining)}`);
 }
 
